@@ -13,7 +13,7 @@ use time::OffsetDateTime;
 
 use super::Network;
 use super::permission::{self, Permission};
-use crate::auth::tokens::ApiUser;
+use crate::auth::tokens::AccessCaller;
 use crate::dates;
 use crate::input::Input;
 use crate::models::{self, ALLIANCE_CLASS, CORPORATION_CLASS, USER_CLASS};
@@ -248,20 +248,35 @@ fn expiry(input: &Input) -> Option<OffsetDateTime> {
     input.str("expires_at").and_then(crate::dates::parse)
 }
 
-pub async fn index(
-    State(state): State<AppState>,
-    caller: ApiUser,
-    Path(network): Path<String>,
-) -> Result<Response, Response> {
-    let network = Network::bind(&state.pool, &network).await?;
+/// The access list is for managers, and for an app a manager connected to
+/// this network.
+async fn authorize(
+    state: &AppState,
+    network: &Network,
+    caller: &AccessCaller,
+    now: OffsetDateTime,
+) -> Result<(), Response> {
+    if !caller.may_use(network.id) {
+        return Err(errors::forbidden());
+    }
     permission::require(
         &state.pool,
         network.id,
         &caller.user,
         Permission::Manager,
-        state.clock.now(),
+        now,
     )
     .await?;
+    Ok(())
+}
+
+pub async fn index(
+    State(state): State<AppState>,
+    caller: AccessCaller,
+    Path(network): Path<String>,
+) -> Result<Response, Response> {
+    let network = Network::bind(&state.pool, &network).await?;
+    authorize(&state, &network, &caller, state.clock.now()).await?;
     let rows = of_network(&state.pool, network.id)
         .await
         .map_err(errors::server_error)?;
@@ -273,20 +288,13 @@ pub async fn index(
 
 pub async fn store(
     State(state): State<AppState>,
-    caller: ApiUser,
+    caller: AccessCaller,
     Path(network): Path<String>,
     input: Input,
 ) -> Result<Response, Response> {
     let network = Network::bind(&state.pool, &network).await?;
     let now = state.clock.now();
-    permission::require(
-        &state.pool,
-        network.id,
-        &caller.user,
-        Permission::Manager,
-        now,
-    )
-    .await?;
+    authorize(&state, &network, &caller, now).await?;
     let mut validator = Validator::new(&input, now);
     validator
         .field("accessible_type")
@@ -371,21 +379,14 @@ pub async fn store(
 
 pub async fn update(
     State(state): State<AppState>,
-    caller: ApiUser,
+    caller: AccessCaller,
     Path((network, access)): Path<(String, String)>,
     input: Input,
 ) -> Result<Response, Response> {
     let network = Network::bind(&state.pool, &network).await?;
     let access = bind(&state.pool, &network, &access).await?;
     let now = state.clock.now();
-    permission::require(
-        &state.pool,
-        network.id,
-        &caller.user,
-        Permission::Manager,
-        now,
-    )
-    .await?;
+    authorize(&state, &network, &caller, now).await?;
     if access.is_owner {
         return Ok(errors::json_error(
             StatusCode::FORBIDDEN,
@@ -436,19 +437,12 @@ pub async fn update(
 
 pub async fn destroy(
     State(state): State<AppState>,
-    caller: ApiUser,
+    caller: AccessCaller,
     Path((network, access)): Path<(String, String)>,
 ) -> Result<Response, Response> {
     let network = Network::bind(&state.pool, &network).await?;
     let access = bind(&state.pool, &network, &access).await?;
-    permission::require(
-        &state.pool,
-        network.id,
-        &caller.user,
-        Permission::Manager,
-        state.clock.now(),
-    )
-    .await?;
+    authorize(&state, &network, &caller, state.clock.now()).await?;
     if access.is_owner {
         return Ok(errors::json_error(
             StatusCode::FORBIDDEN,

@@ -107,6 +107,7 @@ fn routes(state: AppState) -> Router {
 /// The desktop clients' API, the props of the pages and the health check.
 fn api_router() -> Router<AppState> {
     use crate::auth::login;
+    use crate::connections;
     use crate::intel::{access, entries, networks, scans, search};
     use crate::shares;
     Router::new()
@@ -120,6 +121,12 @@ fn api_router() -> Router<AppState> {
         .route("/share/{code}", get(shares::fetch))
         .route("/tokens", post(tokens_store))
         .route("/tokens/{token}", delete(tokens_destroy))
+        .route("/connections", post(connections::store))
+        .route("/connections/approve", post(connections::approve))
+        .route(
+            "/connections/token",
+            post(connections::token).delete(connections::revoke),
+        )
         .route("/networks", get(networks::index).post(networks::store))
         .route(
             "/networks/{network}",
@@ -168,9 +175,15 @@ async fn tokens_store(
     validator.field("name").required().string().max(255);
     validator.finish()?;
     let name = input.str("name").expect("a validated name");
-    let (id, token) = crate::auth::tokens::create(&state.pool, caller.user.id, name, now)
-        .await
-        .map_err(errors::server_error)?;
+    let (id, token) = crate::auth::tokens::create(
+        &state.pool,
+        caller.user.id,
+        name,
+        crate::auth::tokens::Scope::Everything,
+        now,
+    )
+    .await
+    .map_err(errors::server_error)?;
     Ok((
         StatusCode::CREATED,
         axum::Json(serde_json::json!({ "token": token, "name": name, "id": id })),

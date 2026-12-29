@@ -14,6 +14,7 @@ mod api_misc;
 mod api_tokens;
 mod background;
 mod broadcasting_auth;
+mod connections;
 mod cors;
 mod demo;
 mod entity_search;
