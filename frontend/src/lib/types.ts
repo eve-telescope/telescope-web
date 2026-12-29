@@ -38,3 +38,16 @@ export type AuthTokenProps = SharedProps & {
   deepLink: string;
   characterName: string;
 };
+
+/** An app asking to be connected to one of the pilot's networks. */
+export type ConnectRequest = {
+  name: string;
+  /** Approves the connection, only known to this page. */
+  approval: string;
+  /** The networks the pilot manages. */
+  networks: { id: number; name: string }[];
+};
+
+export type ConnectProps = SharedProps & { connect: ConnectRequest; characterName: string };
+
+export type LoginProps = AuthTokenProps | ConnectProps;

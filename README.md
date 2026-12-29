@@ -26,6 +26,10 @@ networks.
   corporations or alliances, viewer, member and manager permissions with
   optional expiry, tagged entries, shared local and d-scans, bulk lookup
   and entity search
+- Connecting an app such as the
+  [standing bot](https://github.com/NicolasKion/standing-bot) to one
+  network: it gets a link, a manager logs in and picks the network, and
+  its token only opens that network's access list
 - Realtime updates over the Pusher protocol 7 at
   `wss://ws.eve-telescope.com/app/<key>`, private channels signed by
   `/broadcasting/auth`

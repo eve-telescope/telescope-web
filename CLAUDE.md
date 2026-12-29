@@ -40,6 +40,10 @@ PATCH must stay 405. Change none of it without a client release.
 - The websocket pings only subscribed connections, after a full ping
   interval of silence, and drops them one tick later with error 4201
   (`src/pusher/socket.rs`).
+- A connected app's token (`src/connections.rs`, abilities
+  `["network-access:<id>"]`) is refused by every `ApiUser` route; only
+  the access list routes take an `AccessCaller`. The standing bot relies
+  on `/api/connections*`, so those are a contract too.
 - adapter-node 6 ignores `ORIGIN` at runtime; the frontend takes the
   scheme from `PROTOCOL_HEADER` (x-forwarded-proto), so Caddy must pass
   the real one.

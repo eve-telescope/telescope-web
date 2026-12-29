@@ -7,12 +7,15 @@ use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use serde_json::{Value, json};
+use sqlx::PgConnection;
+use time::OffsetDateTime;
 
 use super::permission::{self, Permission};
 use super::{Network, access, entries};
 use crate::auth::tokens::{ApiUser, random_string};
 use crate::dates;
 use crate::input::Input;
+use crate::models::User;
 use crate::server::AppState;
 use crate::server::errors;
 use crate::slug::slug;
@@ -77,7 +80,39 @@ fn name_rules(validator: &mut Validator<'_>) {
     validator.field("name").required().string().max(255);
 }
 
-/// A new network, owned by the caller's character with a manager row.
+/// Creates a network owned by the user's character, with a manager row;
+/// answers its id and slug.
+pub async fn create(
+    connection: &mut PgConnection,
+    user: &User,
+    name: &str,
+    now: OffsetDateTime,
+) -> sqlx::Result<(i64, String)> {
+    let slug = format!("{}-{}", slug(name), random_string(6));
+    let id: i64 = sqlx::query_scalar(
+        "insert into intel_networks (name, slug, owner_id, created_at, updated_at)
+         values ($1, $2, $3, $4, $4) returning id",
+    )
+    .bind(name)
+    .bind(&slug)
+    .bind(user.id)
+    .bind(now)
+    .fetch_one(&mut *connection)
+    .await?;
+    sqlx::query(
+        "insert into network_access (intel_network_id, accessible_type, accessible_id,
+            permission, is_owner, created_at, updated_at)
+         values ($1, 'App\\Models\\User', $2, 'manager', true, $3, $3)",
+    )
+    .bind(id)
+    .bind(user.character_id)
+    .bind(now)
+    .execute(&mut *connection)
+    .await?;
+    Ok((id, slug))
+}
+
+/// A new network of the caller.
 pub async fn store(
     State(state): State<AppState>,
     caller: ApiUser,
@@ -88,30 +123,10 @@ pub async fn store(
     name_rules(&mut validator);
     validator.finish()?;
     let name = input.str("name").expect("a validated name");
-    let slug = format!("{}-{}", slug(name), random_string(6));
     let mut transaction = state.pool.begin().await.map_err(errors::server_error)?;
-    let id: i64 = sqlx::query_scalar(
-        "insert into intel_networks (name, slug, owner_id, created_at, updated_at)
-         values ($1, $2, $3, $4, $4) returning id",
-    )
-    .bind(name)
-    .bind(&slug)
-    .bind(caller.user.id)
-    .bind(now)
-    .fetch_one(&mut *transaction)
-    .await
-    .map_err(errors::server_error)?;
-    sqlx::query(
-        "insert into network_access (intel_network_id, accessible_type, accessible_id,
-            permission, is_owner, created_at, updated_at)
-         values ($1, 'App\\Models\\User', $2, 'manager', true, $3, $3)",
-    )
-    .bind(id)
-    .bind(caller.user.character_id)
-    .bind(now)
-    .execute(&mut *transaction)
-    .await
-    .map_err(errors::server_error)?;
+    let (id, slug) = create(&mut transaction, &caller.user, name, now)
+        .await
+        .map_err(errors::server_error)?;
     transaction.commit().await.map_err(errors::server_error)?;
     let accesses: Vec<Value> = access::of_network(&state.pool, id)
         .await

@@ -7,7 +7,9 @@
 //! "Page Expired" otherwise), read the character from SSO,
 //! refresh its corporation and alliance from ESI and store the pilot.
 //! A desktop login answers a new "Telescope Desktop" token for the token
-//! page; a website login starts a session and goes home.
+//! page; a website login starts a session and goes home. A login through
+//! an app's link (`/eve?connect=<code>`, `connections`) answers the page
+//! that connects the app to a network.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -22,8 +24,9 @@ use time::{Duration, OffsetDateTime};
 
 use super::session::{self, cookie_value};
 use super::sso::Character;
-use super::tokens::{self, random_string};
+use super::tokens::{self, Scope, random_string};
 use crate::affiliations;
+use crate::connections;
 use crate::input::Input;
 use crate::models::{USER_COLUMNS, User};
 use crate::server::AppState;
@@ -33,6 +36,48 @@ use crate::server::pages::shared_props;
 pub const STATE_COOKIE: &str = "telescope_sso";
 /// How long a login may take.
 const STATE_LIFETIME: Duration = Duration::hours(2);
+/// What a login is for, kept in the state cookie.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Kind {
+    Website,
+    Desktop,
+    /// Connecting an app, with the code of its link.
+    Connect(String),
+}
+
+impl Kind {
+    /// From the query of `/eve`.
+    fn of(input: &Input) -> Self {
+        match input.str("connect") {
+            Some(code) => Self::Connect(code.to_owned()),
+            None if input.has("desktop") => Self::Desktop,
+            None => Self::Website,
+        }
+    }
+
+    fn parse(text: &str) -> Self {
+        match text.strip_prefix("connect-") {
+            Some(code) => Self::Connect(code.to_owned()),
+            None if text == "desktop" => Self::Desktop,
+            None => Self::Website,
+        }
+    }
+}
+
+impl std::fmt::Display for Kind {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Website => f.write_str("website"),
+            Self::Desktop => f.write_str("desktop"),
+            Self::Connect(code) => write!(f, "connect-{code}"),
+        }
+    }
+}
+
+fn page_expired() -> Response {
+    errors::http_error(StatusCode::from_u16(419).expect("419"), "Page Expired")
+}
+
 /// The name of the tokens the desktop login hands out.
 pub const DESKTOP_TOKEN_NAME: &str = "Telescope Desktop";
 
@@ -77,9 +122,20 @@ fn home(state: &AppState) -> Response {
     response
 }
 
-/// `GET /eve`.
-pub async fn redirect(State(state): State<AppState>, RawQuery(query): RawQuery) -> Response {
-    let desktop = Input::from_query(query.as_deref()).has("desktop");
+/// `GET /eve`. A connect link that is used or expired says so before the
+/// pilot logs in; only a code we made gets into the cookie.
+pub async fn redirect(
+    State(state): State<AppState>,
+    RawQuery(query): RawQuery,
+) -> Result<Response, Response> {
+    let kind = Kind::of(&Input::from_query(query.as_deref()));
+    if let Kind::Connect(code) = &kind
+        && !connections::is_open(&state.pool, code, state.clock.now())
+            .await
+            .map_err(errors::server_error)?
+    {
+        return Err(page_expired());
+    }
     let login_state = random_string(40);
     let mut response = StatusCode::FOUND.into_response();
     let location = state.sso.authorize_url(&login_state);
@@ -87,7 +143,6 @@ pub async fn redirect(State(state): State<AppState>, RawQuery(query): RawQuery) 
         header::LOCATION,
         location.parse().expect("an authorize URL"),
     );
-    let kind = if desktop { "desktop" } else { "website" };
     response.headers_mut().append(
         header::SET_COOKIE,
         state_cookie(
@@ -96,7 +151,7 @@ pub async fn redirect(State(state): State<AppState>, RawQuery(query): RawQuery) 
             STATE_LIFETIME,
         ),
     );
-    response
+    Ok(response)
 }
 
 /// `/api/pages/eve/callback?code=...&state=...`.
@@ -125,15 +180,14 @@ async fn complete(
     if input.has("error") {
         return Ok(home(state));
     }
-    let expired = || errors::http_error(StatusCode::from_u16(419).expect("419"), "Page Expired");
-    let cookie = cookie_value(headers, STATE_COOKIE).ok_or_else(expired)?;
-    let (expected, kind) = cookie.rsplit_once('.').ok_or_else(expired)?;
+    let cookie = cookie_value(headers, STATE_COOKIE).ok_or_else(page_expired)?;
+    let (expected, kind) = cookie.rsplit_once('.').ok_or_else(page_expired)?;
     let now = state.clock.now();
     let (Some(given), Some(code)) = (input.str("state"), input.str("code")) else {
-        return Err(expired());
+        return Err(page_expired());
     };
     if given != expected || !state.used_states.take(expected, now) {
-        return Err(expired());
+        return Err(page_expired());
     }
     let character = state
         .sso
@@ -143,7 +197,7 @@ async fn complete(
     let user = store_pilot(state, &character, now)
         .await
         .map_err(errors::server_error)?;
-    finish(state, headers, &user, kind == "desktop").await
+    finish(state, headers, &user, &Kind::parse(kind)).await
 }
 
 /// Stores the pilot with its corporation and alliance; when ESI did not
@@ -187,19 +241,35 @@ async fn store_pilot(
     .await
 }
 
-/// The end of a login: a desktop token for the token page, or a website
-/// session and the home page.
+/// The end of a login: a desktop token for the token page, the networks
+/// to connect an app to, or a website session and the home page.
 async fn finish(
     state: &AppState,
     headers: &HeaderMap,
     user: &User,
-    desktop: bool,
+    kind: &Kind,
 ) -> Result<Response, Response> {
     let now = state.clock.now();
-    if desktop {
-        let (_, token) = tokens::create(&state.pool, user.id, DESKTOP_TOKEN_NAME, now)
+    if let Kind::Connect(code) = kind {
+        let connect = connections::props(&state.pool, code, user, now)
             .await
-            .map_err(errors::server_error)?;
+            .map_err(errors::server_error)?
+            .ok_or_else(page_expired)?;
+        let mut props = shared_props(state, headers).await?;
+        props["connect"] = connect;
+        props["characterName"] = json!(user.character_name);
+        return Ok(Json(props).into_response());
+    }
+    if *kind == Kind::Desktop {
+        let (_, token) = tokens::create(
+            &state.pool,
+            user.id,
+            DESKTOP_TOKEN_NAME,
+            Scope::Everything,
+            now,
+        )
+        .await
+        .map_err(errors::server_error)?;
         let mut props = shared_props(state, headers).await?;
         props["token"] = json!(token);
         props["deepLink"] = json!(format!("telescope://auth?token={token}"));
@@ -222,7 +292,7 @@ async fn finish(
     Ok(response)
 }
 
-/// `/api/pages/demo-login[?desktop]`: the end of a login for the demo
+/// `/api/pages/demo-login[?desktop|?connect=<code>]`: the end of a login for the demo
 /// pilot, without EVE SSO, when DEMO_ENABLED; not found otherwise.
 pub async fn demo(
     State(state): State<AppState>,
@@ -235,7 +305,7 @@ pub async fn demo(
             "The route api/pages/demo-login could not be found.",
         ));
     }
-    let desktop = Input::from_query(query.as_deref()).has("desktop");
+    let kind = Kind::of(&Input::from_query(query.as_deref()));
     let user = crate::demo::pilot(
         &state.pool,
         state.clock.now(),
@@ -243,5 +313,5 @@ pub async fn demo(
     )
     .await
     .map_err(errors::server_error)?;
-    finish(&state, &headers, &user, desktop).await
+    finish(&state, &headers, &user, &kind).await
 }

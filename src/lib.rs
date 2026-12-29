@@ -2,6 +2,7 @@ pub mod affiliations;
 pub mod auth;
 pub mod clock;
 pub mod config;
+pub mod connections;
 pub mod dates;
 pub mod db;
 pub mod demo;

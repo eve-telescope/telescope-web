@@ -1,10 +1,7 @@
 <script lang="ts">
-  import AuthToken from '#lib/components/auth-token.svelte';
-  import PageHead from '#lib/components/page-head.svelte';
+  import LoginResult from '#lib/components/login-result.svelte';
 
   let { data } = $props();
 </script>
 
-<PageHead title="Authentication" />
-
-<AuthToken token={data.token} deepLink={data.deepLink} characterName={data.characterName} />
+<LoginResult {data} />
