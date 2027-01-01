@@ -44,9 +44,7 @@
       <h1 class="text-xl font-bold tracking-wider text-eve-text-1">{connect.name} is connected</h1>
       <p class="text-sm text-eve-text-2">You can close this page.</p>
     {:else}
-      <h1 class="text-xl font-bold tracking-wider text-eve-text-1">
-        Connect {connect.name}?
-      </h1>
+      <h1 class="text-xl font-bold tracking-wider text-eve-text-1">Connect {connect.name}?</h1>
       <p class="text-sm text-eve-text-2">
         It will be able to add and remove who has access to the network you pick, managers included.
         It cannot read your intel or touch your other networks. Only continue if you asked for this

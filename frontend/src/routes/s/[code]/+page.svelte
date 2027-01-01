@@ -267,9 +267,10 @@
           {pilotsCopy.copied ? 'COPIED!' : 'COPY PILOT NAMES'}
         </button>
         <span class="text-xs text-eve-text-3">
-          Code: <code class="rounded bg-eve-bg-2 px-2 py-0.5 font-mono text-eve-text-2"
-            >{share.code}</code
-          >
+          Code:
+          <code class="rounded bg-eve-bg-2 px-2 py-0.5 font-mono text-eve-text-2">
+            {share.code}
+          </code>
         </span>
       </div>
     </div>
